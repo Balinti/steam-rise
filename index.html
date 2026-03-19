@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Steam Rise - Free HTML5 Game</title>
+<meta name="description" content="Play Steam Rise - Tap to lock falling valve blocks into a rising steam column before the pressure blows your tower apart.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:title" content="Steam Rise - Free HTML5 Game">
+<meta property="og:description" content="Tap to vent pressure before the pipe shatters. Time your power vents through valve windows to survive longer.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://balinti.github.io/steam-rise/">
+<meta property="og:image" content="https://balinti.github.io/steam-rise/preview.png">
+<meta name="theme-color" content="#1a0a2e">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0d0520;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+  }
+  #wrap {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    height: 100vh;
+    max-height: 750px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+
+let W, H, DPR;
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  const r = wrap.getBoundingClientRect();
+  W = r.width; H = r.height;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ── State ────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score, best, pressure, pressureRate, hue;
+let particles, valveWindows, ventCooldown;
+let shakeTimer, shakeAmt;
+let elapsed, lastTime;
+let comboCount, comboTimer;
+let powerVentFlash, weakVentFlash;
+let diffScale;
+
+best = parseInt(localStorage.getItem('steamRiseBest') || '0');
+
+function initGame() {
+  score = 0;
+  pressure = 0.12;
+  pressureRate = 0.0012;
+  hue = 180;
+  particles = [];
+  valveWindows = [];
+  ventCooldown = 0;
+  shakeTimer = 0;
+  shakeAmt = 0;
+  elapsed = 0;
+  lastTime = null;
+  comboCount = 0;
+  comboTimer = 0;
+  powerVentFlash = 0;
+  weakVentFlash = 0;
+  diffScale = 1;
+  // schedule first valve window
+  scheduleNextWindow();
+}
+
+// ── Valve windows ────────────────────────────────────────────
+let nextWindowTimer = 0;
+
+function scheduleNextWindow() {
+  nextWindowTimer = 1.8 + Math.random() * 2.2;
+}
+
+function updateWindows(dt) {
+  nextWindowTimer -= dt;
+  if (nextWindowTimer <= 0) {
+    // spawn a valve window: lives for 0.7–1.0s
+    valveWindows.push({
+      t: 0,
+      life: 0.7 + Math.random() * 0.3,
+      side: Math.random() < 0.5 ? 'left' : 'right',
+      y: 0.25 + Math.random() * 0.5  // normalized pipe position
+    });
+    scheduleNextWindow();
+  }
+  for (let i = valveWindows.length - 1; i >= 0; i--) {
+    valveWindows[i].t += dt;
+    if (valveWindows[i].t >= valveWindows[i].life) {
+      valveWindows.splice(i, 1);
+    }
+  }
+}
+
+function hasOpenWindow() {
+  return valveWindows.some(w => w.t < w.life * 0.85);
+}
+
+// ── Vent action ──────────────────────────────────────────────
+function doVent() {
+  if (state !== 'playing') return;
+  if (ventCooldown > 0) return;
+
+  const power = hasOpenWindow();
+  const drop = power ? 0.25 : 0.08;
+  pressure = Math.max(0, pressure - drop);
+
+  if (power) {
+    powerVentFlash = 0.45;
+    comboCount++;
+    comboTimer = 1.8;
+    spawnPowerParticles();
+    ventCooldown = 0.18;
+  } else {
+    weakVentFlash = 0.3;
+    comboCount = 0;
+    spawnWeakParticles();
+    ventCooldown = 0.38;
+  }
+}
+
+// ── Particles ────────────────────────────────────────────────
+function spawnPowerParticles() {
+  const cx = W * 0.5, py = H * (1 - pressure);
+  for (let i = 0; i < 22; i++) {
+    const ang = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI;
+    const spd = 80 + Math.random() * 160;
+    particles.push({
+      x: cx + (Math.random() - 0.5) * 60,
+      y: py,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      life: 0.6 + Math.random() * 0.4,
+      maxLife: 1,
+      r: 3 + Math.random() * 4,
+      hue: hue + Math.random() * 40 - 20,
+      type: 'power'
+    });
+  }
+}
+
+function spawnWeakParticles() {
+  const cx = W * 0.5, py = H * (1 - pressure);
+  for (let i = 0; i < 8; i++) {
+    const ang = -Math.PI / 2 + (Math.random() - 0.5) * 1.2;
+    const spd = 40 + Math.random() * 80;
+    particles.push({
+      x: cx + (Math.random() - 0.5) * 40,
+      y: py,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      life: 0.35 + Math.random() * 0.25,
+      maxLife: 0.6,
+      r: 2 + Math.random() * 2.5,
+      hue: 200 + Math.random() * 30,
+      type: 'weak'
+    });
+  }
+}
+
+function spawnExplosion() {
+  const cx = W * 0.5, py = H * 0.15;
+  for (let i = 0; i < 60; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 60 + Math.random() * 260;
+    particles.push({
+      x: cx + (Math.random() - 0.5) * 80,
+      y: py,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      life: 0.8 + Math.random() * 0.8,
+      maxLife: 1.6,
+      r: 4 + Math.random() * 8,
+      hue: 20 + Math.random() * 40,
+      type: 'explode'
+    });
+  }
+}
+
+// ── Update ───────────────────────────────────────────────────
+function update(dt) {
+  elapsed += dt;
+  hue = (hue + dt * 18) % 360;
+
+  // difficulty
+  diffScale = 1 + elapsed * 0.025;
+  pressureRate = (0.0012 + elapsed * 0.000018) * diffScale;
+
+  pressure += pressureRate * dt * 60;
+
+  updateWindows(dt);
+
+  ventCooldown = Math.max(0, ventCooldown - dt);
+  powerVentFlash = Math.max(0, powerVentFlash - dt);
+  weakVentFlash = Math.max(0, weakVentFlash - dt);
+
+  if (comboTimer > 0) {
+    comboTimer -= dt;
+    if (comboTimer <= 0) comboCount = 0;
+  }
+
+  score += dt * 8 * (1 + comboCount * 0.4) * diffScale;
+
+  // particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 160 * dt; // gravity
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // shake
+  if (shakeTimer > 0) {
+    shakeTimer -= dt;
+    shakeAmt = shakeTimer * 12;
+  } else {
+    shakeAmt = 0;
+  }
+
+  // death
+  if (pressure >= 1) {
+    pressure = 1;
+    spawnExplosion();
+    shakeTimer = 0.55;
+    shakeAmt = 18;
+    state = 'gameover';
+    const s = Math.floor(score);
+    if (s > best) { best = s; localStorage.setItem('steamRiseBest', best); }
+  }
+}
+
+// ── Draw ─────────────────────────────────────────────────────
+const PIPE_W = 100;
+
+function drawPipe() {
+  const cx = W / 2;
+  const pipeTop = H * 0.08;
+  const pipeBot = H * 0.92;
+  const pH = pipeBot - pipeTop;
+  const half = PIPE_W / 2;
+
+  // outer pipe casing
+  const grad = ctx.createLinearGradient(cx - half, 0, cx + half, 0);
+  grad.addColorStop(0, '#2a1a3e');
+  grad.addColorStop(0.15, '#4a3060');
+  grad.addColorStop(0.5, '#5a4070');
+  grad.addColorStop(0.85, '#4a3060');
+  grad.addColorStop(1, '#2a1a3e');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.roundRect(cx - half, pipeTop, PIPE_W, pH, 18);
+  ctx.fill();
+
+  // pipe inner channel
+  const innerW = PIPE_W * 0.6;
+  const iGrad = ctx.createLinearGradient(cx - innerW/2, 0, cx + innerW/2, 0);
+  iGrad.addColorStop(0, '#0a0318');
+  iGrad.addColorStop(0.5, '#120825');
+  iGrad.addColorStop(1, '#0a0318');
+  ctx.fillStyle = iGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - innerW/2, pipeTop + 6, innerW, pH - 12, 12);
+  ctx.fill();
+
+  // pressure fill
+  const fillH = Math.max(0, pressure) * (pH - 12);
+  const fillY = pipeBot - 6 - fillH;
+  const danger = Math.max(0, (pressure - 0.7) / 0.3);
+  const fillHue = 180 - danger * 160;
+  const fGrad = ctx.createLinearGradient(0, fillY, 0, pipeBot - 6);
+  fGrad.addColorStop(0, `hsla(${fillHue}, 90%, 65%, 0.5)`);
+  fGrad.addColorStop(1, `hsla(${fillHue}, 95%, 55%, 0.9)`);
+  ctx.fillStyle = fGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - innerW/2 + 2, fillY, innerW - 4, fillH, 8);
+  ctx.fill();
+
+  // steam glow at top of fill
+  if (fillH > 5) {
+    const glowGrad = ctx.createLinearGradient(0, fillY - 12, 0, fillY + 8);
+    glowGrad.addColorStop(0, `hsla(${fillHue}, 100%, 80%, 0)`);
+    glowGrad.addColorStop(1, `hsla(${fillHue}, 100%, 75%, 0.85)`);
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.roundRect(cx - innerW/2 + 2, fillY - 12, innerW - 4, 20, 6);
+    ctx.fill();
+  }
+
+  // red danger zone
+  const dangerZoneH = (pH - 12) * 0.15;
+  const dzGrad = ctx.createLinearGradient(0, pipeTop + 6, 0, pipeTop + 6 + dangerZoneH);
+  dzGrad.addColorStop(0, 'rgba(255,40,40,0.35)');
+  dzGrad.addColorStop(1, 'rgba(255,40,40,0)');
+  ctx.fillStyle = dzGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - innerW/2 + 2, pipeTop + 6, innerW - 4, dangerZoneH, 12);
+  ctx.fill();
+
+  // DANGER text
+  if (pressure > 0.7) {
+    ctx.save();
+    ctx.globalAlpha = 0.4 + 0.6 * Math.sin(elapsed * 12);
+    ctx.fillStyle = '#ff3322';
+    ctx.font = `bold ${10 + danger * 4}px 'Courier New', monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText('⚠ CRITICAL', cx, pipeTop + dangerZoneH * 0.55);
+    ctx.restore();
+  }
+
+  // pipe ribs
+  ctx.strokeStyle = 'rgba(120,90,160,0.4)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 7; i++) {
+    const ry = pipeTop + (i + 1) * pH / 8;
+    ctx.beginPath();
+    ctx.moveTo(cx - half, ry);
+    ctx.lineTo(cx + half, ry);
+    ctx.stroke();
+  }
+
+  // pipe shine
+  const shineGrad = ctx.createLinearGradient(cx - half, 0, cx - half + 14, 0);
+  shineGrad.addColorStop(0, 'rgba(255,255,255,0.0)');
+  shineGrad.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+  shineGrad.addColorStop(1, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = shineGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - half, pipeTop, 14, pH, 18);
+  ctx.fill();
+
+  // valve windows
+  for (const w of valveWindows) {
+    const progress = w.t / w.life;
+    const alpha = progress < 0.15 ? progress / 0.15
+                : progress > 0.75 ? 1 - (progress - 0.75) / 0.25
+                : 1;
+    const wy = pipeTop + w.y * pH;
+    const wx = w.side === 'left' ? cx - half - 22 : cx + half + 6;
+    const wAlpha = alpha * (1 - progress * 0.3);
+
+    ctx.save();
+    ctx.globalAlpha = wAlpha;
+
+    // valve body
+    const vGrad = ctx.createLinearGradient(wx, wy - 16, wx + 16, wy + 16);
+    vGrad.addColorStop(0, `hsl(${hue + 40}, 100%, 70%)`);
+    vGrad.addColorStop(1, `hsl(${hue + 60}, 90%, 50%)`);
+    ctx.fillStyle = vGrad;
+    ctx.beginPath();
+    ctx.roundRect(wx, wy - 16, 16, 32, 5);
+    ctx.fill();
+
+    // valve glow
+    ctx.shadowColor = `hsl(${hue + 40}, 100%, 70%)`;
+    ctx.shadowBlur = 15;
+    ctx.fillStyle = `hsla(${hue + 40}, 100%, 85%, 0.7)`;
+    ctx.beginPath();
+    ctx.arc(wx + 8, wy, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // OPEN label
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 8px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillText('VENT', wx + 8, wy + 28);
+
+    ctx.restore();
+  }
+
+  // pipe cap top
+  ctx.fillStyle = '#5a4070';
+  ctx.beginPath();
+  ctx.roundRect(cx - half - 8, pipeTop - 12, PIPE_W + 16, 18, 6);
+  ctx.fill();
+  ctx.fillStyle = '#3a2050';
+  ctx.beginPath();
+  ctx.roundRect(cx - half + 4, pipeTop - 8, PIPE_W - 8, 12, 4);
+  ctx.fill();
+
+  // pipe cap bottom
+  ctx.fillStyle = '#5a4070';
+  ctx.beginPath();
+  ctx.roundRect(cx - half - 8, pipeBot - 6, PIPE_W + 16, 18, 6);
+  ctx.fill();
+}
+
+function drawPressureLabel() {
+  const cx = W / 2;
+  const danger = Math.max(0, (pressure - 0.7) / 0.3);
+  const pHue = 180 - danger * 160;
+  const pct = Math.floor(pressure * 100);
+
+  ctx.fillStyle = `hsl(${pHue}, 90%, 70%)`;
+  ctx.font = `bold 22px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(`${pct}%`, cx + PIPE_W * 0.5 + 48, H * 0.5);
+
+  ctx.fillStyle = 'rgba(180,160,220,0.6)';
+  ctx.font = `10px 'Courier New', monospace`;
+  ctx.fillText('PRESSURE', cx + PIPE_W * 0.5 + 48, H * 0.5 + 16);
+}
+
+function drawHint() {
+  // show "WAIT FOR WINDOW" or "TAP TO VENT"
+  const hasWindow = hasOpenWindow();
+  const cx = W / 2;
+  const y = H * 0.05;
+
+  if (hasWindow) {
+    ctx.save();
+    const pulse = 0.7 + 0.3 * Math.sin(elapsed * 10);
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = `hsl(${hue + 40}, 100%, 72%)`;
+    ctx.font = `bold 13px 'Courier New', monospace`;
+    ctx.textAlign = 'center';
+    ctx.shadowColor = `hsl(${hue + 40}, 100%, 70%)`;
+    ctx.shadowBlur = 12;
+    ctx.fillText('★ POWER VENT OPEN ★', cx, y);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+}
+
+function drawVentFlash() {
+  if (powerVentFlash > 0) {
+    ctx.save();
+    ctx.globalAlpha = (powerVentFlash / 0.45) * 0.22;
+    ctx.fillStyle = `hsl(${hue + 40}, 100%, 70%)`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  if (weakVentFlash > 0) {
+    ctx.save();
+    ctx.globalAlpha = (weakVentFlash / 0.3) * 0.1;
+    ctx.fillStyle = '#8899bb';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+function drawCombo() {
+  if (comboCount < 2) return;
+  const cx = W / 2;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, comboTimer / 0.5);
+  ctx.fillStyle = `hsl(${hue + 40}, 100%, 75%)`;
+  ctx.font = `bold ${14 + comboCount * 2}px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.shadowColor = `hsl(${hue + 40}, 100%, 70%)`;
+  ctx.shadowBlur = 16;
+  ctx.fillText(`COMBO ×${comboCount}`, cx, H * 0.14);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+function drawScore() {
+  const s = Math.floor(score);
+  ctx.fillStyle = 'rgba(200,180,240,0.9)';
+  ctx.font = `bold 28px 'Courier New', monospace`;
+  ctx.textAlign = 'left';
+  ctx.fillText(s, 18, 38);
+
+  ctx.fillStyle = 'rgba(160,140,200,0.5)';
+  ctx.font = `11px 'Courier New', monospace`;
+  ctx.fillText(`BEST ${best}`, 18, 56);
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const a = Math.max(0, p.life / (p.maxLife || 1));
+    ctx.save();
+    ctx.globalAlpha = a * 0.92;
+    if (p.type === 'power') {
+      ctx.shadowColor = `hsl(${p.hue}, 100%, 70%)`;
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = `hsl(${p.hue}, 100%, 75%)`;
+    } else if (p.type === 'weak') {
+      ctx.fillStyle = `hsl(${p.hue}, 60%, 70%)`;
+    } else {
+      ctx.fillStyle = `hsl(${p.hue}, 90%, 65%)`;
+      ctx.shadowColor = `hsl(${p.hue}, 100%, 65%)`;
+      ctx.shadowBlur = 10;
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * a, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+}
+
+function drawBackground() {
+  const bg = ctx.createRadialGradient(W/2, H*0.4, 0, W/2, H*0.4, H*0.7);
+  bg.addColorStop(0, `hsla(${(hue + 200) % 360}, 40%, 12%, 1)`);
+  bg.addColorStop(1, '#07030f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawTapButton() {
+  const cx = W / 2;
+  const by = H * 0.88;
+  const bw = 180, bh = 52;
+  const danger = Math.max(0, (pressure - 0.7) / 0.3);
+  const bHue = 180 - danger * 160;
+
+  ctx.save();
+  if (ventCooldown > 0) {
+    ctx.globalAlpha = 0.4;
+  }
+  const pulse = hasOpenWindow() ? 1 + 0.08 * Math.sin(elapsed * 10) : 1;
+  ctx.translate(cx, by);
+  ctx.scale(pulse, pulse);
+  ctx.translate(-cx, -by);
+
+  const bGrad = ctx.createLinearGradient(cx - bw/2, by - bh/2, cx + bw/2, by + bh/2);
+  bGrad.addColorStop(0, `hsl(${bHue}, 90%, 42%)`);
+  bGrad.addColorStop(1, `hsl(${bHue - 20}, 85%, 28%)`);
+  ctx.shadowColor = `hsl(${bHue}, 100%, 60%)`;
+  ctx.shadowBlur = hasOpenWindow() ? 30 : 12;
+  ctx.fillStyle = bGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - bw/2, by - bh/2, bw, bh, 26);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold 17px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(hasOpenWindow() ? '⚡ POWER VENT' : '● VENT', cx, by + 6);
+  ctx.restore();
+}
+
+// ── Screens ──────────────────────────────────────────────────
+function drawStart() {
+  drawBackground();
+  const cx = W / 2;
+
+  // Title
+  ctx.save();
+  ctx.shadowColor = `hsl(${hue}, 100%, 65%)`;
+  ctx.shadowBlur = 28;
+  ctx.fillStyle = `hsl(${hue}, 90%, 72%)`;
+  ctx.font = `bold 44px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText('STEAM', cx, H * 0.28);
+  ctx.fillStyle = `hsl(${hue + 40}, 95%, 68%)`;
+  ctx.fillText('RISE', cx, H * 0.28 + 50);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // Subtitle
+  ctx.fillStyle = 'rgba(200,180,240,0.7)';
+  ctx.font = `13px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText('PRESSURE MANAGEMENT CHALLENGE', cx, H * 0.28 + 88);
+
+  // mini pipe preview
+  ctx.save();
+  ctx.globalAlpha = 0.7;
+  const ph = H * 0.22;
+  const pt = H * 0.48;
+  ctx.fillStyle = '#3a2050';
+  ctx.beginPath();
+  ctx.roundRect(cx - 28, pt, 56, ph, 10);
+  ctx.fill();
+  const fillPct = 0.3 + 0.2 * Math.sin(elapsed * 2);
+  const fGrad = ctx.createLinearGradient(0, pt + ph * (1 - fillPct), 0, pt + ph);
+  fGrad.addColorStop(0, `hsla(${hue}, 80%, 65%, 0.5)`);
+  fGrad.addColorStop(1, `hsla(${hue}, 90%, 55%, 0.9)`);
+  ctx.fillStyle = fGrad;
+  ctx.beginPath();
+  ctx.roundRect(cx - 20, pt + ph * (1 - fillPct), 40, ph * fillPct, 8);
+  ctx.fill();
+  ctx.restore();
+
+  // Instructions
+  const iy = H * 0.74;
+  ctx.fillStyle = 'rgba(180,160,220,0.85)';
+  ctx.font = `bold 12px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText('VENT to release pressure', cx, iy);
+  ctx.fillStyle = `hsl(${hue + 40}, 100%, 72%)`;
+  ctx.fillText('★ POWER VENT when window glows', cx, iy + 22);
+  ctx.fillStyle = 'rgba(180,160,220,0.6)';
+  ctx.fillText("Don't let it hit the red zone!", cx, iy + 44);
+
+  // Tap prompt
+  const tp = 0.6 + 0.4 * Math.sin(elapsed * 3.5);
+  ctx.globalAlpha = tp;
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold 15px 'Courier New', monospace`;
+  ctx.fillText('TAP TO START', cx, H * 0.92);
+  ctx.globalAlpha = 1;
+}
+
+function drawGameOver() {
+  drawBackground();
+
+  // draw particles first
+  drawParticles();
+
+  const cx = W / 2;
+  ctx.save();
+  ctx.shadowColor = '#ff3322';
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = '#ff4433';
+  ctx.font = `bold 38px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText('PIPE', cx, H * 0.3);
+  ctx.fillText('SHATTERED', cx, H * 0.3 + 46);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(200,180,240,0.85)';
+  ctx.font = `bold 18px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(`SCORE  ${Math.floor(score)}`, cx, H * 0.52);
+
+  ctx.fillStyle = `hsl(${hue + 40}, 90%, 70%)`;
+  ctx.font = `14px 'Courier New', monospace`;
+  ctx.fillText(`BEST  ${best}`, cx, H * 0.52 + 30);
+
+  const tp = 0.6 + 0.4 * Math.sin(elapsed * 3.5);
+  ctx.globalAlpha = tp;
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold 15px 'Courier New', monospace`;
+  ctx.fillText('TAP TO RETRY', cx, H * 0.72);
+  ctx.globalAlpha = 1;
+}
+
+// ── Main loop ────────────────────────────────────────────────
+function loop(ts) {
+  requestAnimationFrame(loop);
+
+  const now = ts / 1000;
+  const dt = lastTime === null ? 0 : Math.min(0.08, now - lastTime);
+  lastTime = now;
+
+  if (state === 'playing') {
+    update(dt);
+  } else {
+    elapsed += dt;
+    hue = (hue + dt * 20) % 360;
+    // update particles even on gameover
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 160 * dt;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // apply shake
+  ctx.save();
+  if (shakeAmt > 0.5) {
+    const sx = (Math.random() - 0.5) * shakeAmt;
+    const sy = (Math.random() - 0.5) * shakeAmt;
+    ctx.translate(sx, sy);
+  }
+
+  if (state === 'start') {
+    drawStart();
+  } else if (state === 'playing') {
+    drawBackground();
+    drawVentFlash();
+    drawPipe();
+    drawPressureLabel();
+    drawHint();
+    drawCombo();
+    drawParticles();
+    drawScore();
+    drawTapButton();
+  } else {
+    drawGameOver();
+  }
+
+  ctx.restore();
+}
+
+// ── Input ────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    initGame();
+    state = 'playing';
+  } else if (state === 'playing') {
+    doVent();
+  } else if (state === 'gameover') {
+    if (particles.length < 5) {
+      initGame();
+      state = 'playing';
+    }
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  handleInput();
+});
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleInput();
+  }
+});
+
+// init idle hue
+hue = 180;
+elapsed = 0;
+particles = [];
+lastTime = null;
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
